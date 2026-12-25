@@ -1,0 +1,45 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {once}=require('node:events');
+const server=require('../server');
+test('HTTP two-player exploration, private ballots, shopping, ability acquisition and extraction',async()=>{
+  const originalRandom=Math.random;
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const base='http://127.0.0.1:'+server.address().port;
+  try{
+    for(const file of ['/','/game.js','/rules.js','/style.css'])assert.equal((await fetch(base+file)).status,200);
+    const call=async body=>{const res=await fetch(base+'/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {status:res.status,...await res.json()};};
+    const a=await call({action:'create',name:'Alice'}),room=a.state.id;
+    const b=await call({action:'join',room,name:'Bob'});
+    const req=(p,action,extra={})=>call({room,token:p.token,action,...extra});
+    const select=(p,seq,choice,extra={})=>req(p,'choose',{seq,choice,...extra});
+    await req(b,'ready');
+    Math.random=()=>.3;
+    let s=(await req(a,'start',{limit:15,seconds:45})).state;
+    const seq=s.seq;
+    assert.ok(s.options.some(x=>x[0]==='treasure'));
+    await select(a,s.seq,'treasure');
+    let bs=(await req(b,'state')).state;assert.equal(bs.choice,null);assert.equal(bs.players[0].chosen,true);
+    s=(await select(b,s.seq,'treasure')).state;assert.equal(s.phase,'treasure');
+    assert.equal((await select(a,seq,'treasure')).status,400);
+    await select(a,s.seq,'share');s=(await select(b,s.seq,'share')).state;
+    assert.equal(s.players[0].gold,235);assert.equal(s.players[1].gold,235);
+    Math.random=()=>.2;
+    await select(a,s.seq,'go');s=(await select(b,s.seq,'go')).state;
+    assert.ok(s.options.some(x=>x[0]==='shop'));
+    await select(a,s.seq,'shop');s=(await select(b,s.seq,'shop')).state;assert.equal(s.phase,'shop');
+    assert.equal((await select(a,s.seq,'purchase',{cart:{ward:3}})).status,400);
+    await select(a,s.seq,'purchase',{cart:{sword:1,potion:1}});
+    bs=(await req(b,'state')).state;assert.equal(bs.choice,null);assert.equal(bs.players[0].gold,235);
+    s=(await select(b,s.seq,'purchase',{cart:{potion:2}})).state;
+    assert.equal(s.players[0].gold,5);assert.equal(s.players[0].weapon,1);assert.equal(s.players[1].gold,75);
+    Math.random=()=>.3;
+    await select(a,s.seq,'go');s=(await select(b,s.seq,'go')).state;
+    await select(a,s.seq,'shrine');s=(await select(b,s.seq,'shrine')).state;
+    await select(a,s.seq,'iron');s=(await select(b,s.seq,'blade')).state;
+    assert.deepEqual(s.players[0].abilities,['iron']);assert.deepEqual(s.players[1].abilities,['blade']);
+    await select(a,s.seq,'leave');s=(await select(b,s.seq,'leave')).state;
+    assert.equal(s.phase,'result');assert.deepEqual(s.players.map(x=>x.bank),[5,75]);
+  }finally{Math.random=originalRandom;await new Promise((resolve,reject)=>server.close(err=>err?reject(err):resolve()));}
+});
